@@ -39,23 +39,55 @@ if len(root_disks) != 1:
     fail(f"expected exactly one disk containing /; found {[d.get('path') for d in root_disks]}")
 
 target_disk = root_disks[0]
-routes = command_json("ip", "--json", "--4", "route", "show", "default")
-if len(routes) != 1 or not routes[0].get("dev") or not routes[0].get("gateway"):
-    fail(f"expected one IPv4 default route with gateway; found {routes}")
+target = sys.argv[1] if len(sys.argv) > 1 else None
+
+
+def global_ipv4(dev):
+    return [
+        item
+        for link in command_json("ip", "--json", "--4", "address", "show", "dev", dev)
+        for item in link.get("addr_info", [])
+        if item.get("family") == "inet" and item.get("scope") == "global"
+    ]
+
+
+all_routes = command_json("ip", "--json", "--4", "route", "show", "default")
+routes = [r for r in all_routes if r.get("dev") and r.get("gateway")]
+if not routes:
+    fail(f"expected an IPv4 default route with gateway; found {all_routes}")
+
+# Some VPS have two NICs with a default route each, often to the same
+# gateway.  The CHR keeps one WAN: the interface holding the address the
+# deployment connects to, else the route whose preferred source is that
+# address, else the single route with the lowest metric.
+if len(routes) > 1:
+    by_target = [
+        r for r in routes
+        if target and any(a.get("local") == target for a in global_ipv4(r["dev"]))
+    ] or [r for r in routes if target and (r.get("prefsrc") or r.get("src")) == target]
+    if len({r["dev"] for r in by_target}) == 1:
+        routes = by_target[:1]
+    else:
+        lowest = min(r.get("metric", 0) for r in routes)
+        routes = [r for r in routes if r.get("metric", 0) == lowest]
+    if len(routes) != 1:
+        fail(
+            f"several IPv4 default routes and none can be chosen by {target} or by metric; found {all_routes}"
+        )
 
 route = routes[0]
 interface = route["dev"]
+# The other interfaces stay unconfigured on the CHR; their addresses are
+# reported so that the loss is visible in the log.
+ignored_interfaces = [
+    {"interface": dev, "ipv4": [f"{a['local']}/{a['prefixlen']}" for a in global_ipv4(dev)]}
+    for dev in sorted({r["dev"] for r in all_routes if r.get("dev")} - {interface})
+]
 gateway = ipaddress.IPv4Address(route["gateway"])
 preferred_source = route.get("prefsrc") or route.get("src")
 
-address_data = command_json("ip", "--json", "--4", "address", "show", "dev", interface)
 link_data = command_json("ip", "--json", "link", "show", "dev", interface)
-addresses = [
-    item
-    for link in address_data
-    for item in link.get("addr_info", [])
-    if item.get("family") == "inet" and item.get("scope") == "global"
-]
+addresses = global_ipv4(interface)
 if not addresses:
     fail(f"no global IPv4 address found on {interface}")
 
@@ -79,7 +111,6 @@ for item in addresses:
 
 # The primary address carries the default route and the source NAT: the
 # address the deployment connects to, else the route's preferred source.
-target = sys.argv[1] if len(sys.argv) > 1 else None
 primary_local = next(
     (local for local in (target, preferred_source) if local in by_local), next(iter(by_local))
 )
@@ -115,6 +146,7 @@ result = {
         if disk.get("type") == "disk" and disk["path"] != target_disk["path"]
     ],
     "linux_interface": interface,
+    "ignored_interfaces": ignored_interfaces,
     "linux_interface_mac": interface_mac.upper(),
     "linux_address": str(linux_interface),
     "routeros_ipv4": primary_local,

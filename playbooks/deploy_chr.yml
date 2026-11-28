@@ -341,6 +341,15 @@
       ansible.builtin.set_fact:
         deployment: "{{ chr_preflight.stdout | from_json }}"
 
+    - name: Show the VPS interface that becomes the CHR WAN
+      ansible.builtin.debug:
+        msg:
+          - "WAN: {{ deployment.linux_interface }} ({{ deployment.linux_interface_mac }}), {{ deployment.routeros_address }} via {{ deployment.gateway }}"
+          - >-
+            {{ 'Not configured on the CHR: ' ~ (deployment.ignored_interfaces | map('to_json') | join(', '))
+               if deployment.ignored_interfaces | default([]) | length > 0
+               else 'No other interface has a default route.' }}
+
     - name: Validate the requested RouterOS version
       ansible.builtin.assert:
         that: >-
