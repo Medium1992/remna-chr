@@ -307,10 +307,12 @@
         missing=""
         command -v lsblk >/dev/null && command -v findmnt >/dev/null \
           && command -v losetup >/dev/null && command -v mount >/dev/null \
-          && command -v mountpoint >/dev/null || missing="$missing util-linux"
+          && command -v mountpoint >/dev/null && command -v partx >/dev/null \
+          || missing="$missing util-linux"
         command -v dd >/dev/null && command -v install >/dev/null \
           || missing="$missing coreutils"
         command -v ip >/dev/null || missing="$missing iproute2"
+        command -v debugfs >/dev/null || missing="$missing e2fsprogs"
         test -s /etc/ssl/certs/ca-certificates.crt || missing="$missing ca-certificates"
         echo $missing
       args:
@@ -624,9 +626,24 @@
         mode: '0600'
       no_log: true
 
+    # Partition 2 of both CHR images is the ext3 RouterOS partition holding
+    # /rw.  Its offset is read from the image itself, so no partition scan of
+    # a loop device is needed: some VPS kernels never create loopXp2.  When a
+    # loop mount is not possible at all, debugfs writes the file into the
+    # filesystem directly.  Either way the file is read back and compared.
+    # The output holds no secret (those live only in the copied file), so it
+    # stays visible for diagnosis.
     - name: Inject autorun into the RouterOS writable image partition
       ansible.builtin.shell: |
         set -euo pipefail
+        export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+        image=/run/chr-stage/chr-image.img
+        source_file=/var/tmp/autorun.scr
+        read -r start sectors < <(partx -g -o START,SECTORS -n 2 "$image")
+        offset=$((start * 512))
+        sizelimit=$((sectors * 512))
+        echo "RouterOS partition: offset ${offset}, ${sizelimit} bytes"
+
         loop_device=""
         mount_dir=$(mktemp -d /var/tmp/chr-rw.XXXXXX)
         cleanup() {
@@ -635,13 +652,29 @@
           rmdir "$mount_dir"
         }
         trap cleanup EXIT
-        loop_device=$(losetup --find --show --partscan /run/chr-stage/chr-image.img)
-        mount "${loop_device}p2" "$mount_dir"
-        install -m 0600 /var/tmp/autorun.scr "$mount_dir/rw/autorun.scr"
-        sync
+
+        if loop_device=$(losetup --find --show --offset "$offset" --sizelimit "$sizelimit" "$image") \
+            && mount "$loop_device" "$mount_dir"; then
+          install -m 0600 "$source_file" "$mount_dir/rw/autorun.scr"
+          sync
+          cmp "$source_file" "$mount_dir/rw/autorun.scr"
+          echo "autorun.scr written through loop mount ${loop_device}"
+          exit 0
+        fi
+
+        echo "loop mount failed, writing with debugfs instead" >&2
+        if mountpoint -q "$mount_dir"; then umount "$mount_dir"; fi
+        if [ -n "$loop_device" ]; then losetup -d "$loop_device"; loop_device=""; fi
+        command -v debugfs >/dev/null || { echo "debugfs (e2fsprogs) is not installed" >&2; exit 1; }
+        fs="${image}?offset=${offset}"
+        debugfs -w -R "rm rw/autorun.scr" "$fs" >/dev/null 2>&1 || true
+        debugfs -w -R "write ${source_file} rw/autorun.scr" "$fs"
+        debugfs -w -R "set_inode_field rw/autorun.scr mode 0100600" "$fs"
+        debugfs -R "cat rw/autorun.scr" "$fs" 2>/dev/null | cmp - "$source_file"
+        echo "autorun.scr written with debugfs"
       args:
         executable: /bin/bash
-      no_log: true
+      register: chr_autorun_inject
 
     - name: Render the irreversible replacement command
       ansible.builtin.template:
