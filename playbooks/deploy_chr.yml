@@ -30,6 +30,22 @@
           - node_domain | default('') is match('^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$')
         fail_msg: "Check target IPv4, controller CIDR, MikroTik account, remnanode_node_port (1-65535, not 22, 443, 8291 or the REST port), warp_mtu (1280-1500), node_region and node_domain."
 
+    # Addresses the provider routes to the VPS without putting them on its
+    # interface, such as a Hetzner Floating IP.  They are added to the CHR WAN
+    # as /32 next to the addresses found in Linux.
+    - name: Parse the additional IPv4 addresses for the CHR WAN
+      ansible.builtin.set_fact:
+        extra_ipv4_list: >-
+          {{ (extra_ipv4 | default('', true) | string).split(',') | map('trim')
+             | map('regex_replace', '/32$', '') | select | unique | list }}
+
+    - name: Validate the additional IPv4 addresses
+      ansible.builtin.assert:
+        that: item is match('^(?:25[0-5]|2[0-4][0-9]|1?[0-9][0-9]?)\\.(?:25[0-5]|2[0-4][0-9]|1?[0-9][0-9]?)\\.(?:25[0-5]|2[0-4][0-9]|1?[0-9][0-9]?)\\.(?:25[0-5]|2[0-4][0-9]|1?[0-9][0-9]?)$')
+        fail_msg: "extra_ipv4 must be IPv4 addresses separated by commas, not '{{ item }}'."
+        quiet: true
+      loop: "{{ extra_ipv4_list }}"
+
     - name: Require an SSH password or private key
       ansible.builtin.assert:
         that: >-
@@ -255,6 +271,7 @@
         ansible_become_user: root
         ansible_become_password: "{{ target_sudo_password | default('', true) | regex_replace('^[\r\n]+|[\r\n]+$', '') | default(omit, true) }}"
         management_allowlist: "{{ management_allowlist_result.stdout | from_json }}"
+        deployment_extra_ipv4: "{{ extra_ipv4_list }}"
         deployment_rest_user: "{{ routeros_rest_user | default('ansible', true) }}"
         deployment_rest_port: "{{ routeros_rest_port | default('8730', true) }}"
         deployment_identity: "{{ routeros_identity | default('chr-' ~ target_ipv4, true) }}"

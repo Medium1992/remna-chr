@@ -69,6 +69,7 @@ inventory `inventory/controller.yml`. Параметры передаются ч
 | `routeros_identity` | `chr-<IP>` | Common Name сертификата `www-ssl`. |
 | `controller_egress_cidr` | — | Публичный адрес управляющей машины, обычно `/32`. |
 | `management_allow` | — | IPv4, CIDR или FQDN через запятую, добавляемые в `WhiteList`. |
+| `extra_ipv4` | — | Дополнительные IPv4 через запятую, которые провайдер маршрутизирует на VPS, но не настраивает в Linux (например, Floating IP Hetzner). Добавляются на WAN CHR как `/32`. |
 | `mikrotik_account` | — | Учётная запись MikroTik. |
 | `mikrotik_password` | — | Пароль учётной записи MikroTik. |
 | `chr_license_level` | `p-unlimited` | `free`, `p1`, `p10` или `p-unlimited`. |

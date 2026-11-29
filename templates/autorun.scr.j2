@@ -38,6 +38,14 @@
         :log error ("bootstrap: extra address {{ extra.address }}: " . $extraAddressError)
     }
 {% endfor %}
+{% set found_addresses = [deployment.routeros_ipv4] + (deployment.routeros_extra_addresses | default([]) | map(attribute='address') | map('regex_replace', '/.*$', '') | list) %}
+{% for extra in deployment_extra_ipv4 | default([]) if extra not in found_addresses %}
+    :onerror configuredAddressError in={
+        /ip address add address={{ extra }}/32 network={{ extra }} interface=$wanName comment="ansible-bootstrap extra_ipv4"
+    } do={
+        :log error ("bootstrap: extra_ipv4 {{ extra }}: " . $configuredAddressError)
+    }
+{% endfor %}
     :onerror routeError in={
         /ip route add gateway={{ deployment.gateway }} comment="ansible-bootstrap"
     } do={

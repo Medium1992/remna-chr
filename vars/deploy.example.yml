@@ -29,6 +29,9 @@ routeros_rest_port: 8730
 # other IPv4 addresses, CIDRs or FQDNs allowed to reach SSH, Winbox and REST.
 controller_egress_cidr: 198.51.100.7/32
 management_allow: ""
+# Extra IPv4 routed to the VPS but absent from its Linux config (Hetzner
+# Floating IP and the like), comma separated; added to the CHR WAN as /32.
+# extra_ipv4: "203.0.113.20"
 
 # MikroTik account used to renew the CHR license.
 mikrotik_account: "user@example.com"
