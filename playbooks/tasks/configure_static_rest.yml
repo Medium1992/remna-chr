@@ -112,7 +112,7 @@
                 level ERROR
               }
             }
-            https://{{ node_domain }} {
+            https://{{ node_domain_ascii }} {
               basic_auth {
                 {{ caddy_basicauth_user }} {{ caddy_basicauth_password_hash }}
               }

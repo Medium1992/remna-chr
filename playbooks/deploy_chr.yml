@@ -10,6 +10,43 @@
           - confirm_dd | default('NO') == 'YES'
         fail_msg: "Set confirm_dd to exactly YES to authorize disk replacement."
 
+    # Survey input often arrives as a URL, with spaces or a trailing dot, or
+    # as an internationalised name (.рф).  Caddy needs a bare ASCII host, so
+    # the name is reduced to one and converted to punycode.  Extra vars cannot
+    # be overridden, hence the separate node_domain_ascii used from here on.
+    - name: Normalize the node domain
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import re, sys
+            name = sys.argv[1].strip()
+            name = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", name)
+            name = re.split(r"[/?#]", name, maxsplit=1)[0]
+            name = re.sub(r":[0-9]+$", "", name).strip().rstrip(".").lower()
+            try:
+                name = name.encode("idna").decode("ascii")
+            except UnicodeError:
+                pass
+            print(name)
+          - "{{ node_domain | default('', true) | string }}"
+      register: node_domain_normalized
+      changed_when: false
+
+    - name: Store the normalized node domain
+      ansible.builtin.set_fact:
+        node_domain_ascii: "{{ node_domain_normalized.stdout | trim }}"
+
+    - name: Validate the node domain
+      ansible.builtin.assert:
+        that:
+          - node_domain_ascii is match('^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$')
+        fail_msg: >-
+          node_domain must be a host name such as node.example.com; got
+          '{{ node_domain | default('') }}' (normalized to '{{ node_domain_ascii }}').
+        success_msg: "node_domain: {{ node_domain_ascii }}"
+
     - name: Validate non-secret Survey fields
       ansible.builtin.assert:
         that:
@@ -27,8 +64,7 @@
           - (warp_mtu | default(1420, true) | int) >= 1280
           - (warp_mtu | default(1420, true) | int) <= 1500
           - (node_region | default('EU', true) | upper) in ['EU', 'RU']
-          - node_domain | default('') is match('^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$')
-        fail_msg: "Check target IPv4, controller CIDR, MikroTik account, remnanode_node_port (1-65535, not 22, 443, 8291 or the REST port), warp_mtu (1280-1500), node_region and node_domain."
+        fail_msg: "Check target IPv4, controller CIDR, MikroTik account, remnanode_node_port (1-65535, not 22, 443, 8291 or the REST port), warp_mtu (1280-1500) and node_region."
 
     # Addresses the provider routes to the VPS without putting them on its
     # interface, such as a Hetzner Floating IP.  They are added to the CHR WAN
@@ -1072,7 +1108,7 @@
           target: "{{ target_ipv4 }}"
           rest_url: "{{ routeros_rest_base_url }}"
           node_region: "{{ node_region | default('EU', true) | upper }}"
-          node_domain: "{{ node_domain }}"
+          node_domain: "{{ node_domain_ascii }}"
           containers: "prepared and pulled; intentionally not started"
           address_lists_job: "{{ address_lists_initial_job.json.ret | default('not started') }}"
           skipped_stages: "{{ deploy_failures | default([]) | map(attribute='stage') | list }}"

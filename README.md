@@ -74,7 +74,7 @@ inventory `inventory/controller.yml`. Параметры передаются ч
 | `mikrotik_password` | — | Пароль учётной записи MikroTik. |
 | `chr_license_level` | `p-unlimited` | `free`, `p1`, `p10` или `p-unlimited`. |
 | `node_region` | `EU` | `EU` или `RU`, определяет набор правил mangle. |
-| `node_domain` | — | FQDN для Caddyfile. |
+| `node_domain` | — | FQDN для Caddyfile. Схема, путь, порт, пробелы и точка в конце отбрасываются, кириллический домен переводится в punycode. |
 | `caddy_basicauth_user` | — | Пользователь Basic Auth в Caddyfile. |
 | `caddy_basicauth_password` | — | Пароль Basic Auth, до 72 байт. |
 | `remnanode_secret_key` | пусто | Значение переменной окружения `SECRET_KEY` контейнера Remnawave Node. |
