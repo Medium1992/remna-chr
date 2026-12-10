@@ -74,7 +74,9 @@ inventory `inventory/controller.yml`. Параметры передаются ч
 | `mikrotik_password` | — | Пароль учётной записи MikroTik. |
 | `chr_license_level` | `p-unlimited` | `free`, `p1`, `p10` или `p-unlimited`. |
 | `node_region` | `EU` | `EU` или `RU`, определяет набор правил mangle. |
-| `node_domain` | — | FQDN для Caddyfile. Схема, путь, порт, пробелы и точка в конце отбрасываются, кириллический домен переводится в punycode. |
+| `node_domain` | — | FQDN для Caddyfile или wildcard `*.example.com`. Схема, путь, порт, пробелы и точка в конце отбрасываются, кириллический домен переводится в punycode. |
+| `cloudflare_api_token` | — | Токен Cloudflare для DNS-01; обязателен для wildcard. См. «Сертификат Caddy». |
+| `acme_email` | — | E-mail для ACME; включает запасной центр ZeroSSL. |
 | `caddy_basicauth_user` | — | Пользователь Basic Auth в Caddyfile. |
 | `caddy_basicauth_password` | — | Пароль Basic Auth, до 72 байт. |
 | `remnanode_secret_key` | пусто | Значение переменной окружения `SECRET_KEY` контейнера Remnawave Node. |
@@ -140,7 +142,9 @@ inventory `inventory/controller.yml`. Параметры передаются ч
   `192.168.243.3/28` и `192.168.243.4/28`. Контейнеры создаются и
   загружаются без запуска.
 - **Caddyfile.** PROXY protocol из `192.168.243.0/28` на `:443` и `:8080`.
-  Сайт `https://<node_domain>` с Basic Auth; сайт
+  Сайт `https://<node_domain>` с Basic Auth, при `cloudflare_api_token` — с
+  `tls { dns cloudflare {env.CF_API_TOKEN} }`. Каталоги `caddy_conf` и
+  `caddy_data` смонтированы в `/etc/caddy` и `/data`. Сайт
   `http://internal.speedtest:8080`: `/__down?bytes=N` отвечает телом из `N`
   символов `0` (не более 1048576), остальные пути — 404.
 - **Policy routing** для трафика с bridge `Remna`. Не маркируются:
@@ -160,6 +164,60 @@ inventory `inventory/controller.yml`. Параметры передаются ч
   постоянное правило.
 - **Scheduler'ы:** `ADDRESS_LISTS` раз в сутки, `TOR_NODES` раз в 6 часов,
   `ABUSE_LISTS_ON_BOOT` при каждой загрузке — записи списков динамические.
+
+## Сертификат Caddy
+
+Режим выбирается полями `node_domain` и `cloudflare_api_token`:
+
+| `node_domain` | `cloudflare_api_token` | Как Caddy получает сертификат |
+| --- | --- | --- |
+| `node.example.com` | пусто | TLS-ALPN-01 на TCP/443 ноды. |
+| `node.example.com` | задан | DNS-01 через Cloudflare: порт 443 ноды центру сертификации не нужен (запись за прокси Cloudflare, блокировки). |
+| `*.example.com` | задан | Wildcard через DNS-01. Покрывает поддомены одного уровня: `a.example.com`, но не `example.com` и не `a.b.example.com`. |
+| `*.example.com` | пусто | Запуск останавливается на проверке. |
+
+Токен создаётся в Cloudflare по шаблону **Edit zone DNS** (`Zone → DNS → Edit`,
+`Zone → Zone → Read`) только для нужной зоны. До записи образа на диск
+playbook с управляющей машины находит зону токеном и создаёт и сразу удаляет в
+ней TXT-запись `_caddy-preflight-…`: неверный токен, чужая зона или
+недостаточные права останавливают запуск, пока VPS не тронута. Управляющей
+машине нужен доступ к `api.cloudflare.com`.
+
+На CHR токен лежит в переменной окружения `CF_API_TOKEN` контейнера `caddy`
+(env-список `caddy`); в Caddyfile он подставляется как `{env.CF_API_TOKEN}`.
+Как и `SECRET_KEY`, значение видно в `/container/envs print` и в `/export`.
+
+### Лимиты Let's Encrypt и ZeroSSL
+
+Let's Encrypt выдаёт не больше 5 сертификатов в неделю на один и тот же набор
+имён и не больше 50 в неделю на зарегистрированный домен. Каждая нода получает
+свой сертификат сама, поэтому шесть нод за неделю с одним `*.example.com`
+упрутся в первый лимит.
+
+Запасной центр сертификации — ZeroSSL. Caddy обращается к нему, только если
+задан `acme_email`: без адреса при отказе Let's Encrypt нода остаётся без
+сертификата и повторяет попытки. С `acme_email` адрес попадает в глобальный
+блок Caddyfile и в блок `tls` сайта (для сайта с DNS-01 запасной список
+центров строится по адресу из `tls`).
+
+### Перенос сертификата с другой ноды
+
+Каталог `/data` контейнера смонтирован из `caddy_data` на CHR, поэтому
+сертификат переживает пересоздание контейнера. Чтобы не запрашивать
+сертификат заново на каждой новой ноде, его можно взять с уже работающей:
+
+1. На рабочей ноде в Files скопировать каталог
+   `caddy_data/caddy/certificates/<центр>/<имя>/` — например
+   `acme-v02.api.letsencrypt.org-directory/wildcard_.example.com/` или
+   `acme.zerossl.com-v2-dv90/wildcard_.example.com/`; в нём файлы `.crt`,
+   `.key` и `.json`.
+2. На новой ноде до первого запуска контейнера `caddy` положить его по тому же
+   пути в `caddy_data` (Winbox → Files или SFTP с адреса из `WhiteList`).
+3. Запустить контейнер: Caddy возьмёт сертификат из хранилища и будет продлевать
+   его сам за треть срока до окончания.
+
+Продлевает сертификат каждая нода отдельно, так что перенос снимает нагрузку
+на лимиты при раскатке, но не при продлении.
 
 ## Обработка ошибок
 

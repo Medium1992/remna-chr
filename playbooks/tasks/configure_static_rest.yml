@@ -78,9 +78,19 @@
       loop:
         - {name: temp, type: directory}
         - {name: caddy_conf, type: directory}
+        # Caddy keeps its certificates and ACME account in /data.  Without a
+        # mount they live in the container root and are lost whenever the
+        # container is recreated, and every rebuild then asks the CA again.
+        - {name: caddy_data, type: directory}
         - {name: Containers, type: directory}
         # The /__down response is a Caddy template; {% raw %} keeps Ansible from
         # evaluating its braces as Jinja.
+        # With an ACME e-mail Caddy falls back to ZeroSSL when Let's Encrypt
+        # refuses an order.  For a site with its own `tls` block the fallback
+        # issuer list is built from the e-mail given there, not from the
+        # global one, so the e-mail is written in both places.
+        # With a Cloudflare token the certificate comes through DNS-01; the
+        # token itself stays in the CF_API_TOKEN environment variable.
         - name: caddy_conf/Caddyfile
           type: file
           contents: |
@@ -111,8 +121,16 @@
               log {
                 level ERROR
               }
+            {% if caddy_acme_email | default('') | length > 0 %}
+              email {{ caddy_acme_email }}
+            {% endif %}
             }
             https://{{ node_domain_ascii }} {
+            {% if caddy_cloudflare_token | default('') | length > 0 %}
+              tls{{ (' ' ~ caddy_acme_email) if caddy_acme_email | default('') | length > 0 else '' }} {
+                dns cloudflare {env.CF_API_TOKEN}
+              }
+            {% endif %}
               basic_auth {
                 {{ caddy_basicauth_user }} {{ caddy_basicauth_password_hash }}
               }
@@ -151,13 +169,19 @@
           body: {registry-url: https://registry-1.docker.io, tmpdir: /temp}
         - endpoint: container/mounts/add
           body: {list: caddy, src: /caddy_conf, dst: /etc/caddy}
+        - endpoint: container/mounts/add
+          body: {list: caddy, src: /caddy_data, dst: /data}
+        # Empty without a token, like SECRET_KEY: the Caddyfile then does not
+        # reference it, and the list exists either way for the container.
+        - endpoint: container/envs/add
+          body: {list: caddy, key: CF_API_TOKEN, value: "{{ caddy_cloudflare_token | default('') }}"}
         - endpoint: container/envs/add
           body: {list: remnanode, key: NODE_PORT, value: "{{ remnanode_node_port | string }}"}
         - endpoint: container/envs/add
           body: {list: remnanode, key: SECRET_KEY, value: "{{ remnanode_secret_key | default('', true) }}"}
       loop_control:
         label: "{{ item.endpoint }}"
-      # The last item carries the Remnawave node secret.
+      # Items carry the Remnawave node secret and the Cloudflare token.
       no_log: true
   rescue:
     - name: Record the container service failure and continue
@@ -229,7 +253,7 @@
         status_code: 200
       loop:
         - {name: remna-node, interface: remna-node, remote-image: "{{ remnanode_image }}", root-dir: /Containers/remna-node, hostname: remna-node, domain-name: remna-node, dns: 192.168.243.1, envlists: remnanode, restart-policy: on-failure, restart-interval: 30s, start-on-boot: 'true', privileged: 'yes'}
-        - {name: caddy, interface: caddy, remote-image: "{{ caddy_image }}", root-dir: /Containers/caddy, hostname: caddy, domain-name: caddy, dns: 192.168.243.1, mountlists: caddy, restart-policy: on-failure, restart-interval: 30s, start-on-boot: 'true', privileged: 'yes'}
+        - {name: caddy, interface: caddy, remote-image: "{{ caddy_image }}", root-dir: /Containers/caddy, hostname: caddy, domain-name: caddy, dns: 192.168.243.1, mountlists: caddy, envlists: caddy, restart-policy: on-failure, restart-interval: 30s, start-on-boot: 'true', privileged: 'yes'}
       loop_control:
         label: "{{ item.name }}"
   rescue:

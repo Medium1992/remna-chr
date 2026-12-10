@@ -40,7 +40,12 @@ chr_license_level: p-unlimited
 
 # Node.
 node_region: EU
-node_domain: node.example.com
+node_domain: node.example.com      # or a wildcard: "*.example.com"
+# Cloudflare token (Zone:Read, DNS:Edit) for the DNS-01 challenge; required
+# for a wildcard node_domain, optional otherwise.
+# cloudflare_api_token: ""
+# ACME e-mail; enables ZeroSSL as the fallback CA.
+# acme_email: ""
 caddy_basicauth_user: admin
 caddy_basicauth_password: "change-me"
 # remnanode_secret_key: ""          # SECRET_KEY of the remna-node container, empty by default

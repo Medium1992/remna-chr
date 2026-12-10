@@ -38,14 +38,74 @@
       ansible.builtin.set_fact:
         node_domain_ascii: "{{ node_domain_normalized.stdout | trim }}"
 
+    # A wildcard covers the subdomains one level below it only: *.example.com
+    # fits a.example.com, not example.com itself.  *.com and the like would
+    # never be issued, so the wildcard needs a name with two labels below it.
     - name: Validate the node domain
       ansible.builtin.assert:
         that:
-          - node_domain_ascii is match('^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$')
+          - node_domain_ascii is match('^(?=.{1,253}$)(?:\*\.(?=[^.]+\.[^.]+))?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$')
         fail_msg: >-
-          node_domain must be a host name such as node.example.com; got
-          '{{ node_domain | default('') }}' (normalized to '{{ node_domain_ascii }}').
+          node_domain must be a host name such as node.example.com or a
+          wildcard such as *.example.com; got '{{ node_domain | default('') }}'
+          (normalized to '{{ node_domain_ascii }}').
         success_msg: "node_domain: {{ node_domain_ascii }}"
+
+    - name: Store the Cloudflare token and the ACME e-mail without stray whitespace
+      ansible.builtin.set_fact:
+        caddy_cloudflare_token: "{{ cloudflare_api_token | default('', true) | string | trim }}"
+        caddy_acme_email: "{{ acme_email | default('', true) | string | trim }}"
+      no_log: true
+
+    - name: Require a Cloudflare API token for a wildcard domain
+      ansible.builtin.assert:
+        that: caddy_cloudflare_token | length > 0
+        fail_msg: >-
+          {{ node_domain_ascii }} is a wildcard: its certificate is only
+          issued through the DNS-01 challenge, so cloudflare_api_token is
+          required.
+      when: node_domain_ascii is match('^\*\.')
+
+    - name: Validate the Cloudflare API token format
+      ansible.builtin.assert:
+        that: caddy_cloudflare_token is match('^[A-Za-z0-9_-]{20,200}$')
+        fail_msg: "cloudflare_api_token must be a Cloudflare API token (letters, digits, - and _), not a key or a header."
+      # The assertion result names the variable, never its value.
+      when: caddy_cloudflare_token | length > 0
+
+    - name: Validate the ACME e-mail
+      ansible.builtin.assert:
+        that: caddy_acme_email is match('^[^@\s"{}]+@[^@\s"{}]+\.[^@\s"{}]+$')
+        fail_msg: "acme_email must be an e-mail address, not '{{ caddy_acme_email }}'."
+      when: caddy_acme_email | length > 0
+
+    # Runs on the controller before anything touches the VPS: a token that
+    # cannot write the zone would otherwise surface only after the disk has
+    # been replaced, as a node without a certificate.
+    - name: Check that the Cloudflare token can write TXT records for the domain
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/../scripts/cloudflare_preflight.py"
+          - "{{ node_domain_ascii }}"
+        stdin: "{{ caddy_cloudflare_token }}"
+      register: cloudflare_preflight
+      changed_when: false
+      failed_when: false
+      when: caddy_cloudflare_token | length > 0
+
+    - name: Stop when the Cloudflare token cannot issue the certificate
+      ansible.builtin.assert:
+        that: cloudflare_preflight.rc == 0
+        fail_msg: >-
+          Cloudflare check failed:
+          {{ ((cloudflare_preflight.stdout | from_json).error | default('unknown error'))
+             if (cloudflare_preflight.stdout | default('') is match('^\{'))
+             else (cloudflare_preflight.stderr | default('') | trim | regex_replace('\s+', ' ')) }}
+        success_msg: >-
+          Cloudflare zone {{ (cloudflare_preflight.stdout | from_json).zone | default('') }}:
+          the token can create and delete TXT records.
+      when: caddy_cloudflare_token | length > 0
 
     - name: Validate non-secret Survey fields
       ansible.builtin.assert:
