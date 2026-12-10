@@ -144,7 +144,9 @@ inventory `inventory/controller.yml`. Параметры передаются ч
 - **Caddyfile.** PROXY protocol из `192.168.243.0/28` на `:443` и `:8080`.
   Сайт `https://<node_domain>` с Basic Auth, при `cloudflare_api_token` — с
   `tls { dns cloudflare {env.CF_API_TOKEN} }`. Каталоги `caddy_conf` и
-  `caddy_data` смонтированы в `/etc/caddy` и `/data`. Сайт
+  `caddy_data` смонтированы в `/etc/caddy` и `/data`; `caddy_data` также
+  смонтирован в `remna-node` как `/caddy` с `mode=ro,noexec`, сертификаты
+  там лежат в `/caddy/caddy/certificates/<центр>/<имя>/`. Сайт
   `http://internal.speedtest:8080`: `/__down?bytes=N` отвечает телом из `N`
   символов `0` (не более 1048576), остальные пути — 404.
 - **Policy routing** для трафика с bridge `Remna`. Не маркируются:
